@@ -66,6 +66,7 @@ xkbcommon = "0.9"
 
 [target.'cfg(windows)'.dependencies]
 cpal = "0.18"
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",

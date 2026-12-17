@@ -407,6 +407,14 @@ Each action maps an exact name and short description to a fixed `argv` array (ex
 > [!CAUTION]
 > Configured `@ff` actions execute automatically as your user and their stdout is sent to Skydive in outbound video. Only allowlist commands you trust to run repeatedly, and keep secrets out of descriptions and output.
 
+### Bailian screen sessions on Windows
+
+In the Windows control bar, open **Settings → General → Screen provider** and select **Bailian**. Enter the Realtime WebSocket URL, model ID, and API key. For Beijing, the defaults are `wss://dashscope.aliyuncs.com/api-ws/v1/realtime` and `qwen3.8-omni-flash-realtime`. Use the [Realtime endpoint and model available in your workspace](https://www.alibabacloud.com/help/en/model-studio/omni/). Select **OpenAI Skydive** to use the original connection.
+
+Bailian receives a screenshot for each text request and screen images at about one frame per second during speech. Enable the microphone to speak. Bailian returns text only and can click and type directly when requested. Screen annotations use Freefall's overlay. The optional Planner needs its own compatible endpoint when the screen provider is Bailian.
+
+Keys entered in Settings are masked in the interface and saved in the local Freefall configuration. Keep that file private.
+
 ### Advanced · parent-directed sessions (`--planner`)
 
 Open **Planner** beside **Context** in the expanded bar and turn on **Direct Skydive** before connecting, or use `--planner` for one run. Type a goal in the bar, `--interactive` terminal, `--ui` page or `--prompt`. A parent Codex model decides what to do next and checks the result. Skydive waits for a directive, chooses individual actions and reports back. Each parent turn uses **additional Codex quota**.
@@ -440,6 +448,20 @@ use_audio_settings = false
 instructions = "Keep track of milestones. Check the screen before declaring success."
 ```
 
+To use Alibaba Cloud Bailian for the planner, open **Settings → Planner**, enter the model ID, base URL and API key, then enable **Direct Skydive**. You can also configure it in `config.toml`:
+
+```toml
+[planner]
+enabled = true
+base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+api_key_env = "DASHSCOPE_API_KEY"
+model = "qwen3-vl-plus"
+```
+
+If you leave the API key field empty, Freefall reads the named environment variable. The example uses the China (Beijing) endpoint. Use the [vision API base URL for your region and workspace](https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen-vl-compatible-with-openai) and a [vision model that supports JSON Object output](https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen-structured-output). Freefall appends `/chat/completions` to the base URL.
+
+An empty base URL selects the built-in Codex planner. A custom base URL sends planner text and screenshots to that provider and uses its quota. Skydive still handles the live screen session.
+
 - To start with a fixed 30-second interval, pass `--planner-interval 30 --planner-review-on-report false`. Command-line overrides apply at the start of each connection. Use `--planner-model`, `--planner-instructions` (alias `--planner-meta-prompt`) or `--no-planner` to override other defaults.
 - Microphone, system audio and wake-word defaults are off in this mode. Opt in with the pre-connection controls, explicit native audio flags, or `use_audio_settings = true` to inherit ordinary settings. Audio goes to Skydive only. Type any changes the parent should act on.
 - The parent receives a shared frame, your goal, recent updates, context and session notes, plus Skydive reports, recent labels and ink replies, and a summary of command types and outcomes. Screenshots can contain sensitive information. The planner gets no raw keystrokes or audio.
@@ -460,7 +482,7 @@ instructions = "Keep track of milestones. Check the screen before declaring succ
 - **Named accounts on Linux and Windows** — While disconnected, open **Settings → Account → + Add account**, enter a profile name, and choose **Create**. Sign in with the browser or a device code. The profile menu saves the account for future connections, wake starts and diagnostics. Each named profile uses only its own Freefall sign-in. Signing out keeps the profile. Removing it requires confirmation and switches back to **Default**.
   - Run `freefall --login --account Work` to create or renew a profile from the terminal. Use `--account Work` or `--account default` with `--bar`, `--probe` or a session to override the selection for one run. The override leaves the saved selection unchanged.
   - Profiles share Freefall’s private `auth.json` in `$XDG_STATE_HOME/freefall` (usually `~/.local/state/freefall`) or `%LOCALAPPDATA%\freefall`. Your existing native sign-in stays under **Default**. Adding the first named profile upgrades this file. Older versions only understand the single-account format, so avoid signing in with an older build while profiles are saved.
-- **Session traces (`--trace`):** Appends timestamped events, command results, and audio stats to a mode-`0600` JSONL file (keep private). See [docs/protocol.md](docs/protocol.md) for wire protocol and transport details.
+- **Local session log:** Freefall records connection metadata, command types, and outcomes by default. On Windows it writes `%LOCALAPPDATA%\freefall\session.jsonl`. On Linux it writes `$XDG_STATE_HOME/freefall/session.jsonl` (usually `~/.local/state/freefall/session.jsonl`). The default log omits conversation text and tool arguments. Use `--trace PATH` for detailed event traces and keep that file private. See [docs/protocol.md](docs/protocol.md) for wire protocol and transport details.
 
 ---
 

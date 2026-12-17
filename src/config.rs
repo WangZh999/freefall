@@ -24,6 +24,66 @@ pub const DEFAULT_FPS: f64 = 10.0;
 pub const DEFAULT_MIC: bool = true;
 pub const PLANNER_INTERVAL: std::ops::RangeInclusive<u64> = 5..=3600;
 
+#[derive(Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(transparent)]
+pub struct ApiKey(pub String);
+
+impl std::fmt::Debug for ApiKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
+impl ApiKey {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ScreenProviderConfig {
+    pub bailian: bool,
+    pub url: String,
+    pub model: String,
+    #[serde(skip_serializing_if = "ApiKey::is_empty", alias = "apiKey")]
+    pub api_key: ApiKey,
+}
+
+impl Default for ScreenProviderConfig {
+    fn default() -> Self {
+        Self {
+            bailian: false,
+            url: "wss://dashscope.aliyuncs.com/api-ws/v1/realtime".into(),
+            model: "qwen3.8-omni-flash-realtime".into(),
+            api_key: ApiKey::default(),
+        }
+    }
+}
+
+impl ScreenProviderConfig {
+    pub fn endpoint(&self) -> Result<reqwest::Url> {
+        let mut url = reqwest::Url::parse(self.url.trim())
+            .map_err(|_| anyhow::anyhow!("Invalid Bailian Realtime URL"))?;
+        ensure!(
+            url.scheme() == "wss"
+                && url.host_str().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "Use a wss:// Bailian Realtime URL without credentials, query or fragment"
+        );
+        ensure!(
+            !self.model.trim().is_empty(),
+            "Enter a Bailian Realtime model ID"
+        );
+        url.query_pairs_mut()
+            .append_pair("model", self.model.trim());
+        Ok(url)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewChange {
@@ -36,6 +96,12 @@ pub enum ReviewChange {
 pub struct PlannerConfig {
     pub enabled: bool,
     pub model: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub base_url: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub api_key_env: String,
+    #[serde(skip_serializing_if = "ApiKey::is_empty", alias = "apiKey")]
+    pub api_key: ApiKey,
     pub interval_seconds: u64,
     pub review_on_report: bool,
     pub use_audio_settings: bool,
@@ -48,6 +114,9 @@ impl Default for PlannerConfig {
         Self {
             enabled: false,
             model: "gpt-6.3-astra".into(),
+            base_url: String::new(),
+            api_key_env: String::new(),
+            api_key: ApiKey::default(),
             interval_seconds: 15,
             review_on_report: true,
             use_audio_settings: false,
@@ -57,6 +126,30 @@ impl Default for PlannerConfig {
 }
 
 impl PlannerConfig {
+    pub(crate) fn chat_endpoint(&self) -> Result<Option<reqwest::Url>> {
+        let base_url = self.base_url.trim();
+        if base_url.is_empty() {
+            return Ok(None);
+        }
+        let mut url = reqwest::Url::parse(base_url)
+            .map_err(|_| anyhow::anyhow!("Invalid planner base URL"))?;
+        ensure!(
+            url.scheme() == "https"
+                && url.host_str().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "Use an HTTPS planner base URL without credentials, query or fragment"
+        );
+        let mut path = url
+            .path_segments_mut()
+            .map_err(|_| anyhow::anyhow!("Invalid planner base URL path"))?;
+        path.pop_if_empty().extend(["chat", "completions"]);
+        drop(path);
+        Ok(Some(url))
+    }
+
     pub fn apply_review_change(&mut self, change: ReviewChange) -> Result<()> {
         match change {
             ReviewChange::IntervalSeconds(seconds) => {
@@ -85,6 +178,13 @@ impl PlannerConfig {
                     .chars()
                     .any(|c| c.is_control() || c.is_whitespace()),
             "Use a non-empty planner model name without spaces"
+        );
+        self.chat_endpoint()?;
+        ensure!(
+            self.api_key_env
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_'),
+            "Use letters, digits or underscores in the planner API key variable name"
         );
         Self::validate_interval(self.interval_seconds)
     }
@@ -213,6 +313,8 @@ pub struct ConfigFile {
     pub wake_word: Option<WakeWordSetting>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub planner: Option<PlannerConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screen_provider: Option<ScreenProviderConfig>,
     #[serde(skip_serializing_if = "Actions::is_empty")]
     pub(crate) actions: Actions,
 }
@@ -573,6 +675,7 @@ mod tests {
                 instructions: "Keep the queue moving.".into(),
                 ..Default::default()
             }),
+            screen_provider: None,
             actions: Actions::default(),
         };
         cfg.set_wake_config(&WakeConfig {

@@ -689,6 +689,7 @@ pub struct SettingsEditor {
     pub wake_stop_text: String,
     pub wake_model_dir: String,
     pub planner: PlannerConfig,
+    pub screen_provider: crate::config::ScreenProviderConfig,
     pub(crate) actions: Actions,
     pub editing_action: Option<String>,
     pub action_name: String,
@@ -753,6 +754,7 @@ impl SettingsEditor {
                 .unwrap_or_default(),
             actions: cfg.actions.clone(),
             planner: cfg.planner.clone().unwrap_or_default(),
+            screen_provider: cfg.screen_provider.clone().unwrap_or_default(),
             editing_action: None,
             action_name: String::new(),
             action_description: String::new(),
@@ -864,6 +866,11 @@ impl SettingsEditor {
                 base.planner.clone(),
                 self.planner.clone(),
                 PlannerConfig::default(),
+            ),
+            screen_provider: merge_setting(
+                base.screen_provider.clone(),
+                self.screen_provider.clone(),
+                crate::config::ScreenProviderConfig::default(),
             ),
             actions: self.actions.clone(),
         };
@@ -1789,7 +1796,17 @@ impl BarState {
     }
 
     pub fn needs_sign_in(&self) -> bool {
-        self.auth_status.is_signed_out() || self.auth_status.summary().is_some_and(|s| s.expired)
+        !self.settings.screen_provider.bailian
+            && (self.auth_status.is_signed_out()
+                || self.auth_status.summary().is_some_and(|s| s.expired))
+    }
+
+    fn screen_provider_name(&self) -> &'static str {
+        if self.base_opts.bailian_screen().is_some() {
+            "Bailian"
+        } else {
+            "Skydive"
+        }
     }
 
     pub fn start_sign_in(&mut self, method: SignInMethod) -> BarAction {
@@ -1889,7 +1906,7 @@ impl BarState {
         self.applied_session_context = Some(session_context.clone().unwrap_or_default());
         self.live_overlay = None;
         self.mic_level = 0.0;
-        self.status_line = "Connecting to Skydive…".into();
+        self.status_line = format!("Connecting to {}…", self.screen_provider_name());
         self.status_tone = Tone::Info;
         Some(BarAction::Connect {
             prompt,
@@ -1999,7 +2016,8 @@ impl BarState {
                         }
                         self.live_overlay = None;
                         self.mic_level = 0.0;
-                        self.status_line = "Connecting to Skydive…".into();
+                        self.status_line =
+                            format!("Connecting to {}…", self.screen_provider_name());
                         self.status_tone = Tone::Info;
                     }
                     ConnectionState::Connected => {
@@ -2007,7 +2025,7 @@ impl BarState {
                             self.applied_session_context =
                                 Some(self.session_context.trim().to_owned());
                         }
-                        self.status_line = "Connected to Skydive".into();
+                        self.status_line = format!("Connected to {}", self.screen_provider_name());
                         self.status_tone = Tone::Info;
                     }
                     ConnectionState::Demo => {
@@ -2020,9 +2038,13 @@ impl BarState {
                         self.mic_level = 0.0;
                         self.pending_confirm = None;
                         self.on_session_disconnected(was_active);
-                        if self.status_line == "Connecting to Skydive…"
-                            || self.status_line == "Connected to Skydive"
-                        {
+                        if matches!(
+                            self.status_line.as_str(),
+                            "Connecting to Skydive…"
+                                | "Connected to Skydive"
+                                | "Connecting to Bailian…"
+                                | "Connected to Bailian"
+                        ) {
                             self.status_line = if self.wake_word && self.wake_ready {
                                 self.wake_standby_status()
                             } else {
@@ -2037,7 +2059,7 @@ impl BarState {
                 self.status_tone = tone;
                 if text.trim().is_empty() {
                     if self.connection == ConnectionState::Connected {
-                        self.status_line = "Connected to Skydive".into();
+                        self.status_line = format!("Connected to {}", self.screen_provider_name());
                     }
                 } else {
                     self.status_line = text.clone();
@@ -2065,7 +2087,7 @@ impl BarState {
                     if self.status_line.starts_with("Confirm: ")
                         && self.connection == ConnectionState::Connected
                     {
-                        self.status_line = "Connected to Skydive".into();
+                        self.status_line = format!("Connected to {}", self.screen_provider_name());
                         self.status_tone = Tone::Info;
                     }
                 }
@@ -5046,6 +5068,33 @@ impl BarApp {
         let typewriter_supported = self.state.typewriter_supported();
         let is_windows_mode = self.state.base_opts.mode == Mode::Windows;
         let windows_monitors = self.state.windows_monitors.clone();
+        if is_windows_mode {
+            let provider = &mut self.state.settings.screen_provider;
+            ui.horizontal(|ui| {
+                ui.label("Screen provider");
+                *save_immediate |= ui
+                    .selectable_value(&mut provider.bailian, false, "OpenAI Skydive")
+                    .changed();
+                *save_immediate |= ui
+                    .selectable_value(&mut provider.bailian, true, "Bailian")
+                    .changed();
+            });
+            if provider.bailian {
+                for (label, value, secret) in [
+                    ("Realtime URL", &mut provider.url, false),
+                    ("Model ID", &mut provider.model, false),
+                    ("API key", &mut provider.api_key.0, true),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.label(label);
+                        *mark_debounced |= ui
+                            .add(TextEdit::singleline(value).password(secret))
+                            .changed();
+                    });
+                }
+                ui.label("Bailian receives screen images and any audio you enable. Replies are text only. Settings apply on the next connection.");
+            }
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Bar").size(12.0).color(p.muted));
             if let Some(on_top) = &mut self.keep_on_top
@@ -5662,9 +5711,10 @@ impl BarApp {
             {
                 *save_immediate = true;
             }
-            if toggle_chip(ui, p, &mut s.play_audio, "Play audio", true, false)
-                .on_hover_text("Play incoming WebRTC audio through the selected speaker")
-                .clicked()
+            if !s.screen_provider.bailian
+                && toggle_chip(ui, p, &mut s.play_audio, "Play audio", true, false)
+                    .on_hover_text("Play incoming WebRTC audio through the selected speaker")
+                    .clicked()
             {
                 *save_immediate = true;
             }

@@ -22,6 +22,8 @@ use bytes::Bytes;
 use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
 use opus::{Application, Channels, Decoder, Encoder};
 use recovery::BackoffPolicy;
+#[cfg(windows)]
+pub(crate) use recovery::BackoffPolicy as DeviceBackoffPolicy;
 #[cfg(not(windows))]
 use recovery::{RetryDecision, RetryState};
 use serde::Deserialize;
@@ -394,7 +396,7 @@ mod pcm {
 }
 
 #[cfg(windows)]
-mod wasapi {
+pub(crate) mod wasapi {
     use std::collections::VecDeque;
     use std::sync::{
         Arc, Mutex as StdMutex,
@@ -1378,7 +1380,7 @@ impl PulseCapture {
 
 #[cfg(any(target_os = "linux", windows))]
 #[derive(Default)]
-struct SpeechDetector {
+pub(super) struct SpeechDetector {
     detector: earshot::Detector,
     activity: VoiceActivity,
     samples: Vec<i16>,
@@ -1386,7 +1388,7 @@ struct SpeechDetector {
 
 #[cfg(any(target_os = "linux", windows))]
 impl SpeechDetector {
-    fn detect(&mut self, pcm: &[i16], report: bool) -> bool {
+    pub(super) fn detect(&mut self, pcm: &[i16], report: bool) -> bool {
         // The detector takes 16 ms at 16 kHz. Keep the remainder between 20 ms Opus frames.
         self.samples.extend(
             pcm.as_chunks::<3>()

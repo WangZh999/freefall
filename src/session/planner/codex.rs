@@ -138,7 +138,7 @@ impl Call {
     }
 }
 
-fn request(config: &PlannerConfig, context: &Value, mut input: Vec<Value>, jpeg: &[u8]) -> Value {
+fn instructions(config: &PlannerConfig) -> String {
     let mut instructions = INSTRUCTIONS.to_owned();
     if !config.instructions.trim().is_empty() {
         instructions.push_str(
@@ -146,21 +146,32 @@ fn request(config: &PlannerConfig, context: &Value, mut input: Vec<Value>, jpeg:
         );
         instructions.push_str(config.instructions.trim());
     }
+    instructions
+}
+
+fn tools(context: &Value) -> Vec<Tool> {
     let mut tools = vec![Tool::SetDirective, Tool::AskUser, Tool::FinishTask];
     if !context["task"]["directive"].is_null() {
         tools.extend([Tool::MessageSkydive, Tool::WaitForUpdate]);
     }
-    let image = format!("data:image/jpeg;base64,{}", BASE64_STANDARD.encode(jpeg));
+    tools
+}
+
+fn image_url(jpeg: &[u8]) -> String {
+    format!("data:image/jpeg;base64,{}", BASE64_STANDARD.encode(jpeg))
+}
+
+fn request(config: &PlannerConfig, context: &Value, mut input: Vec<Value>, jpeg: &[u8]) -> Value {
     input.push(json!({"role":"user","content":[
         {"type":"input_text","text":context.to_string()},
-        {"type":"input_image","image_url":image}
+        {"type":"input_image","image_url":image_url(jpeg)}
     ]}));
     json!({
         "model": config.model,
-        "instructions": instructions,
+        "instructions": instructions(config),
         "store": false,
         "stream": true,
-        "tools": tools.into_iter().map(Tool::schema).collect::<Vec<_>>(),
+        "tools": tools(context).into_iter().map(Tool::schema).collect::<Vec<_>>(),
         "tool_choice": "required",
         "parallel_tool_calls": false,
         "reasoning": {"effort":"low"},
@@ -172,6 +183,7 @@ fn request(config: &PlannerConfig, context: &Value, mut input: Vec<Value>, jpeg:
 #[derive(Default)]
 pub(super) struct Codex {
     pub client: PlannerClient,
+    chat_client: std::sync::OnceLock<reqwest::Client>,
     #[cfg(test)]
     pub(super) endpoint: Option<String>,
 }
@@ -184,6 +196,11 @@ impl Codex {
         exchange: Vec<Value>,
         jpeg: &[u8],
     ) -> Result<Call> {
+        if let Some(endpoint) = config.chat_endpoint()? {
+            return self
+                .review_chat(config, endpoint, context, &exchange, jpeg)
+                .await;
+        }
         let client = self
             .client
             .get()
@@ -191,28 +208,157 @@ impl Codex {
         let endpoint = ENDPOINT;
         #[cfg(test)]
         let endpoint = self.endpoint.as_deref().unwrap_or(endpoint);
-        let mut response = client
+        let response = client
             .post(endpoint)
             .header(header::ACCEPT, "text/event-stream")
             .json(&request(config, context, exchange, jpeg))
             .send()
             .await
             .context("Planner request failed")?;
-        ensure!(
-            response.status().is_success(),
-            "Planner returned HTTP {}",
-            response.status()
-        );
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.context("Reading planner response")? {
-            ensure!(
-                body.len() + chunk.len() <= 1024 * 1024,
-                "Planner response too large"
-            );
-            body.extend_from_slice(&chunk);
-        }
-        decode(&body)
+        decode(&read_response(response).await?)
     }
+
+    async fn review_chat(
+        &self,
+        config: &PlannerConfig,
+        endpoint: reqwest::Url,
+        context: &Value,
+        exchange: &[Value],
+        jpeg: &[u8],
+    ) -> Result<Call> {
+        let key_env = if config.api_key_env.is_empty() {
+            "DASHSCOPE_API_KEY"
+        } else {
+            &config.api_key_env
+        };
+        let key = if config.api_key.0.trim().is_empty() {
+            std::env::var(key_env)
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .with_context(|| {
+                    format!("Enter the provider API key in Settings → Planner or set {key_env}")
+                })?
+        } else {
+            config.api_key.0.clone()
+        };
+        if self.chat_client.get().is_none() {
+            // Keep external provider requests separate from Codex credentials.
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?;
+            let _ = self.chat_client.set(client);
+        }
+        let allowed = tools(context);
+        let schemas: Vec<_> = allowed.iter().map(|tool| tool.schema()).collect();
+        let system = format!(
+            "{}\n\nReturn one JSON object with fields tool and arguments. \
+             Use a tool name and its arguments object from these schemas: {}",
+            instructions(config),
+            Value::Array(schemas)
+        );
+        let previous: Vec<_> = exchange
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item["type"].as_str(),
+                    Some("function_call" | "function_call_output")
+                )
+            })
+            .collect();
+        let body = json!({
+            "model": config.model,
+            "stream": false,
+            "response_format": {"type":"json_object"},
+            "messages": [
+                {"role":"system","content":system},
+                {"role":"user","content":[
+                    {"type":"text","text":json!({"context":context,"previous_exchange":previous}).to_string()},
+                    {"type":"image_url","image_url":{"url":image_url(jpeg)}}
+                ]}
+            ]
+        });
+        let response = self
+            .chat_client
+            .get()
+            .expect("chat client initialized")
+            .post(endpoint)
+            .bearer_auth(key.trim())
+            .json(&body)
+            .send()
+            .await
+            .map_err(|err| err.without_url())
+            .context("Compatible planner request failed")?;
+        decode_chat(&read_response(response).await?, &allowed)
+    }
+}
+
+async fn read_response(mut response: reqwest::Response) -> Result<Vec<u8>> {
+    ensure!(
+        response.status().is_success(),
+        "Planner returned HTTP {}",
+        response.status()
+    );
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.context("Reading planner response")? {
+        ensure!(
+            body.len() + chunk.len() <= 1024 * 1024,
+            "Planner response too large"
+        );
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+fn decode_chat(body: &[u8], allowed: &[Tool]) -> Result<Call> {
+    let response: Value =
+        serde_json::from_slice(body).context("Invalid compatible planner response")?;
+    let choice = &response["choices"][0];
+    ensure!(
+        choice["finish_reason"] == "stop",
+        "Incomplete compatible planner response"
+    );
+    let content = choice["message"]["content"]
+        .as_str()
+        .context("Missing planner JSON")?;
+    let result: Value = serde_json::from_str(content).context("Invalid planner JSON")?;
+    ensure!(
+        result["arguments"].is_object(),
+        "Missing planner arguments object"
+    );
+    let call = Call::parse(
+        &json!({
+            "name": result["tool"],
+            "call_id": "compatible-planner",
+            "arguments": result["arguments"].to_string()
+        }),
+        Vec::new(),
+    )?;
+    ensure!(
+        allowed.contains(&call.tool),
+        "Planner tool unavailable for this turn"
+    );
+    Ok(call)
+}
+
+#[cfg(test)]
+#[test]
+fn compatible_planner_checks_endpoint_and_completed_tool() -> Result<()> {
+    let mut config = PlannerConfig::default();
+    assert!(config.chat_endpoint()?.is_none());
+    config.base_url = "https://example.com/compatible-mode/v1/".into();
+    assert_eq!(
+        config.chat_endpoint()?.unwrap().as_str(),
+        "https://example.com/compatible-mode/v1/chat/completions"
+    );
+    let content =
+        json!({"tool":"wait_for_update","arguments":{"memory":"Still working"}}).to_string();
+    let mut response = json!({"choices":[{"finish_reason":"stop","message":{"content":content}}]});
+    let call = decode_chat(&serde_json::to_vec(&response)?, &[Tool::WaitForUpdate])?;
+    assert_eq!(call.tool, Tool::WaitForUpdate);
+    assert!(decode_chat(&serde_json::to_vec(&response)?, &[Tool::SetDirective]).is_err());
+    response["choices"][0]["finish_reason"] = json!("length");
+    assert!(decode_chat(&serde_json::to_vec(&response)?, &[Tool::WaitForUpdate]).is_err());
+    Ok(())
 }
 
 // Codex can omit output from response.completed. Never execute deltas or partial calls.

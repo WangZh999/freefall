@@ -97,7 +97,7 @@ impl BarApp {
     ) {
         let planner = &mut self.state.settings.planner;
         ui.label(
-            RichText::new("A parent Codex model receives your text, reviews shared frames and directs Skydive. Each turn uses additional account quota.")
+            RichText::new("The planner receives your text, reviews shared frames and directs Skydive. Planner turns use the selected provider's quota.")
                 .size(12.5)
                 .color(p.text),
         );
@@ -119,11 +119,35 @@ impl BarApp {
             .on_hover_text("Leave off to start with text only. You can still opt in before connecting. Audio goes to Skydive only.")
             .changed();
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Model").size(12.0).color(p.muted));
+            ui.label(RichText::new("Model ID").size(12.0).color(p.muted));
             *mark_debounced |= ui
                 .add(TextEdit::singleline(&mut planner.model).desired_width(175.0))
                 .changed();
         });
+        ui.horizontal(|ui| {
+            ui.label("API base URL");
+            *mark_debounced |= ui
+                .add(TextEdit::singleline(&mut planner.base_url).hint_text("Empty uses Codex"))
+                .changed();
+        });
+        if !planner.base_url.trim().is_empty() {
+            ui.horizontal(|ui| {
+                ui.label("API key");
+                *mark_debounced |= ui
+                    .add(TextEdit::singleline(&mut planner.api_key.0).password(true))
+                    .changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("API key environment variable");
+                *mark_debounced |= ui
+                    .add(
+                        TextEdit::singleline(&mut planner.api_key_env)
+                            .hint_text("DASHSCOPE_API_KEY"),
+                    )
+                    .changed();
+            });
+            ui.label("The configured provider receives planner text and screenshots while Planner is active.");
+        }
         review_timing(
             ui,
             p,

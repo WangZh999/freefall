@@ -644,7 +644,8 @@ impl Session<'_> {
         let mut banner = capture.watch_banner();
         let period = Duration::from_secs_f64(1.0 / self.opts.fps());
         let encoding = match self.opts.transport() {
-            Transport::Rust => FrameEncoding::NativeRaw,
+            Transport::Rust if self.opts.bailian_screen().is_none() => FrameEncoding::NativeRaw,
+            Transport::Rust => FrameEncoding::Jpeg,
             Transport::Chrome => FrameEncoding::Jpeg,
         };
         let mut failures = 0;
@@ -732,6 +733,20 @@ impl Session<'_> {
                     self.notify(SessionEvent::Log(message.to_owned()));
                 }
                 "fatal" => bail!("{}", packet["message"].as_str().unwrap_or("Media error")),
+                "provider_reply" if self.opts.bailian_screen().is_some() => {
+                    if let Some(text) = packet["text"].as_str() {
+                        self.touch();
+                        self.trace.record(
+                            "provider_reply",
+                            &json!({"text":text,"chars":text.chars().count()}),
+                        );
+                        println!("[BAILIAN TEXT] {}", marker_text(text));
+                        self.notify(SessionEvent::Reply(text.to_owned()));
+                    }
+                }
+                "provider_diagnostic" if self.opts.bailian_screen().is_some() => {
+                    self.trace.record("provider_diagnostic", &packet);
+                }
                 "dc_open" => self.trace.record("channel", &json!({"state":"open"})),
                 "planner_setting"
                     if self.opts.ui && self.planner.is_some() && *self.ready.borrow() =>
@@ -823,7 +838,12 @@ impl Session<'_> {
                         "session.created" => {
                             self.ready.send_replace(true);
                             self.notify(SessionEvent::State(ConnectionState::Connected));
-                            self.notify(SessionEvent::Log("Connected to Skydive".into()));
+                            let provider = if self.opts.bailian_screen().is_some() {
+                                "Bailian"
+                            } else {
+                                "Skydive"
+                            };
+                            self.notify(SessionEvent::Log(format!("Connected to {provider}")));
                             continue;
                         }
                         "session.closed" => {

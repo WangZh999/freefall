@@ -1085,13 +1085,32 @@ pub async fn probe_for(accounts: &auth::Accounts) -> Result<()> {
 }
 
 #[derive(Clone, Default)]
-pub struct Trace(Option<Arc<Mutex<File>>>);
+pub struct Trace {
+    file: Option<Arc<Mutex<File>>>,
+    metadata_only: bool,
+}
 
 impl Trace {
     pub fn open(path: Option<&Path>) -> Result<Self> {
         let Some(path) = path else {
-            return Ok(Self::default());
+            let Some(dir) = crate::config::default_state_dir() else {
+                return Ok(Self::default());
+            };
+            return match std::fs::create_dir_all(&dir)
+                .context("Creating the Freefall log directory")
+                .and_then(|()| Self::open_file(&dir.join("session.jsonl"), true))
+            {
+                Ok(trace) => Ok(trace),
+                Err(err) => {
+                    eprintln!("[TRACE] {err:#}");
+                    Ok(Self::default())
+                }
+            };
         };
+        Self::open_file(path, false)
+    }
+
+    fn open_file(path: &Path, metadata_only: bool) -> Result<Self> {
         let mut open = OpenOptions::new();
         open.append(true).create(true);
         #[cfg(unix)]
@@ -1099,20 +1118,145 @@ impl Trace {
         let file = open
             .open(path)
             .with_context(|| format!("Opening trace {}", path.display()))?;
-        Ok(Self(Some(Arc::new(Mutex::new(file)))))
+        Ok(Self {
+            file: Some(Arc::new(Mutex::new(file))),
+            metadata_only,
+        })
     }
 
     pub fn record(&self, direction: &str, event: &Value) {
-        let Some(file) = &self.0 else { return };
+        let Some(file) = &self.file else { return };
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs_f64();
-        let entry = json!({"ts":ts,"dir":direction,"event":event});
+        let entry = if self.metadata_only {
+            json!({"ts":ts,"pid":std::process::id(),"dir":direction,"event":trace_metadata(direction, event)})
+        } else {
+            json!({"ts":ts,"dir":direction,"event":event})
+        };
         if let Err(e) = writeln!(file.lock().unwrap(), "{entry}") {
             eprintln!("[TRACE] {e}");
         }
     }
+}
+
+/// The default log keeps the command lifecycle without recording conversation text,
+/// confirmation details, or tool arguments such as text an agent wanted to type.
+fn trace_metadata(direction: &str, event: &Value) -> Value {
+    fn token(value: &Value) -> Option<&str> {
+        value.as_str().filter(|s| {
+            !s.is_empty()
+                && s.len() <= 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
+    }
+
+    let mut result = serde_json::Map::new();
+    for key in [
+        "type",
+        "state",
+        "transport",
+        "mode",
+        "outcome",
+        "stage",
+        "provider",
+    ] {
+        if let Some(value) = token(&event[key]) {
+            result.insert(key.into(), json!(value));
+        }
+    }
+    if let Some(updates) = event["updates"].as_array() {
+        let types: Vec<_> = updates
+            .iter()
+            .filter(|item| item["op"] == "ready")
+            .filter_map(|item| token(&item["command"]["type"]))
+            .collect();
+        result.insert("commands".into(), json!(types));
+    }
+    if let Some(items) = event["results"].as_array() {
+        let statuses: Vec<_> = items
+            .iter()
+            .map(|item| {
+                json!({
+                    "status": token(&item["status"]),
+                    "code": token(&item["code"])
+                })
+            })
+            .collect();
+        result.insert("results".into(), json!(statuses));
+    }
+    if direction == "provider_reply" {
+        result.insert("chars".into(), event["chars"].clone());
+    }
+    if direction == "failure" {
+        // Command errors can include text from the user. Only log known categories.
+        let message = event["message"].as_str().unwrap_or_default();
+        let reason = [
+            ("Invalid cursor coordinate", "invalid_coordinate"),
+            ("Empty screen", "empty_screen"),
+            ("Invalid Windows virtual desktop size", "invalid_desktop"),
+            ("Waiting for a fresh screen capture", "stale_capture"),
+            ("Display changed after command", "display_changed"),
+            (
+                "Waiting for an accepted planner directive",
+                "planner_pending",
+            ),
+            (
+                "Windows SendInput pointer move failed",
+                "pointer_move_failed",
+            ),
+            ("Windows mouse button failed", "mouse_button_failed"),
+            ("Windows pointer move timed out", "pointer_timeout"),
+            ("Windows input timed out", "input_timeout"),
+            ("initialize Windows input", "input_init_failed"),
+            ("Initializing Windows input timed out", "input_init_timeout"),
+        ]
+        .into_iter()
+        .find_map(|(key, reason)| message.contains(key).then_some(reason))
+        .unwrap_or("execution_failed");
+        result.insert("reason".into(), json!(reason));
+    }
+    if direction == "provider_diagnostic" {
+        if let Some(tool) = token(&event["detail"]["tool"]) {
+            result.insert("tool".into(), json!(tool));
+        }
+        if let Some(reason) = event["detail"]["reason"].as_str() {
+            // The worker emits these from its bounded local tool argument checks.
+            result.insert(
+                "reason".into(),
+                json!(reason.chars().take(120).collect::<String>()),
+            );
+        }
+    }
+    Value::Object(result)
+}
+
+#[cfg(test)]
+#[test]
+fn default_trace_keeps_actions_without_user_text() {
+    let input = json!({"type":"computer.commands","updates":[
+        {"op":"ready","command":{"type":"computer.text","text":"private"}},
+        {"op":"delta","command":{"type":"computer.click","x":5}}
+    ]});
+    assert_eq!(
+        trace_metadata("in", &input),
+        json!({"type":"computer.commands","commands":["computer.text"]})
+    );
+    let reply = json!({"text":"private","chars":7});
+    assert_eq!(trace_metadata("provider_reply", &reply), json!({"chars":7}));
+    assert_eq!(
+        trace_metadata(
+            "failure",
+            &json!({"message":"computer.click: Invalid cursor coordinate"})
+        ),
+        json!({"reason":"invalid_coordinate"})
+    );
+    assert_eq!(
+        trace_metadata("failure", &json!({"message":"private"})),
+        json!({"reason":"execution_failed"})
+    );
 }
 
 pub async fn signal(

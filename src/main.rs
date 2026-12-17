@@ -25,6 +25,10 @@ async fn run_async(opts: Options) -> Result<()> {
         return freefall::wake::run_headless(opts).await;
     }
     let trace = Trace::open(opts.trace.as_deref())?;
+    anyhow::ensure!(
+        opts.bailian_screen().is_none() || opts.transport() == Transport::Rust,
+        "Bailian screen sessions require the native control bar or terminal"
+    );
     let backend = Backend::open(&opts).await?;
     match opts.transport() {
         Transport::Rust => freefall::native::run(&opts, backend, trace).await,
@@ -43,7 +47,9 @@ fn run(mut opts: Options) -> Result<()> {
     }
     opts.load_session_config()?;
     opts.validate()?;
-    if !(opts.demo || opts.print_context || opts.install_gnome_extension) {
+    if !(opts.demo || opts.print_context || opts.install_gnome_extension)
+        && (opts.bailian_screen().is_none() || opts.bar || opts.login || opts.probe)
+    {
         opts.accounts = auth::Accounts::load(opts.account.as_deref(), opts.login)?;
     }
     let runtime = tokio::runtime::Builder::new_multi_thread()

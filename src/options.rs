@@ -431,6 +431,13 @@ pub struct Options {
 }
 
 impl Options {
+    pub fn bailian_screen(&self) -> Option<&crate::config::ScreenProviderConfig> {
+        self.loaded_config
+            .screen_provider
+            .as_ref()
+            .filter(|config| config.bailian)
+    }
+
     fn native_audio_ok(&self) -> bool {
         self.transport() == Transport::Rust && self.audio_input.is_none()
     }
@@ -1806,6 +1813,7 @@ argv = ["uname", "-sm"]
                 ..Default::default()
             }),
             wake_word: None,
+            screen_provider: None,
             actions: Actions::default(),
         };
         updated.set_wake_config(&WakeConfig {

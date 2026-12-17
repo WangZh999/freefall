@@ -133,6 +133,31 @@ async fn handshake(
     if let Some(speaker_device) = opts.speaker_device() {
         config["speaker_device"] = json!(speaker_device);
     }
+    if let Some(provider) = opts.bailian_screen() {
+        ensure!(
+            cfg!(windows) && opts.mode == Mode::Windows,
+            "Bailian screen sessions currently require Windows"
+        );
+        provider.endpoint()?;
+        ensure!(
+            !opts.planner_enabled() || !opts.planner_config().base_url.trim().is_empty(),
+            "To use Planner with a Bailian screen session, configure its own API base URL or turn Planner off"
+        );
+        ensure!(
+            !provider.api_key.0.trim().is_empty(),
+            "Enter the Bailian API key in Settings → General"
+        );
+        config["screen_provider"] = serde_json::to_value(provider)?;
+        if !opts.planner_enabled() {
+            config["prompt"] = json!(opts.prompt());
+        }
+        config["context"] = json!(opts.context());
+        trace.record(
+            "start",
+            &json!({"mode":opts.mode,"transport":"bailian","provider":"bailian"}),
+        );
+        return send(worker.stdin()?, &serde_json::to_vec(&config)?).await;
+    }
     send(worker.stdin()?, &serde_json::to_vec(&config)?).await?;
     let line = worker
         .reader

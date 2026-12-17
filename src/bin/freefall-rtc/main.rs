@@ -3,6 +3,8 @@
 //! per line. The parent owns signaling and input.
 
 mod audio;
+#[cfg(windows)]
+mod bailian;
 
 use std::io::{self, Read, Write};
 use std::sync::Arc;
@@ -438,6 +440,16 @@ fn rtc_api(settings: SettingEngine) -> Result<(API, RTCRtpCodecCapability, RTCRt
 #[tokio::main(worker_threads = 3)]
 async fn main() -> Result<()> {
     let config = read_message(&mut io::stdin().lock())?.context("missing config")?;
+    #[cfg(windows)]
+    if serde_json::from_slice::<Value>(&config)?
+        .get("screen_provider")
+        .is_some()
+    {
+        if let Err(err) = bailian::run(&config).await {
+            send(json!({"kind":"fatal","message":err.to_string()}));
+        }
+        return Ok(());
+    }
     let options: audio::Options = serde_json::from_slice(&config)?;
     let mut sound = audio::Audio::open(&options)?;
     let (api, opus, h264) = rtc_api(SettingEngine::default())?;
