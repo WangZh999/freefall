@@ -1454,7 +1454,12 @@ mod platform {
                     println!("[WINDOWS] Capture backend: DXGI Desktop Duplication");
                 }
                 ActiveBackend::Gdi => {
-                    println!("[WINDOWS] Capture backend: persistent GDI with cursor");
+                    let policy = if cfg!(feature = "gdi-only") {
+                        " (forced)"
+                    } else {
+                        ""
+                    };
+                    println!("[WINDOWS] Capture backend: persistent GDI with cursor{policy}");
                 }
                 ActiveBackend::Xcap => {
                     println!("[WINDOWS] Capture backend: xcap fallback");
@@ -1597,7 +1602,7 @@ mod platform {
         ) -> Result<CapturedFrame> {
             let now = Instant::now();
             let mut dxgi_err = None;
-            if self.dxgi_policy.should_try_dxgi(now) {
+            if !cfg!(feature = "gdi-only") && self.dxgi_policy.should_try_dxgi(now) {
                 match self.try_dxgi(screen, banner, encoding, now) {
                     Ok(captured) => {
                         self.target.dimensions = captured.dimensions;
@@ -1624,6 +1629,9 @@ mod platform {
                     self.note_backend(ActiveBackend::Gdi);
                     Ok(frame)
                 }
+                Err(e) if cfg!(feature = "gdi-only") => {
+                    Err(e.context("Forced GDI capture failed"))
+                }
                 Err(gdi_err) => match self.capture_xcap_fallback(screen, banner, encoding) {
                     Ok(frame) => {
                         self.note_backend(ActiveBackend::Xcap);
@@ -1643,6 +1651,42 @@ mod platform {
                 },
             }
         }
+    }
+
+    #[cfg(all(test, feature = "gdi-only"))]
+    #[test]
+    #[ignore = "requires a visible, nonblank Windows desktop"]
+    fn gdi_desktop_smoke() -> Result<()> {
+        let primary = Monitor::list_windows_sync()?
+            .into_iter()
+            .find(|m| m.is_primary)
+            .context("No primary display")?;
+        let (x, y, width, height) = primary.rect;
+        let target = MonitorTarget {
+            id: primary.id,
+            offset: (x, y),
+            dimensions: (width, height),
+        };
+        let mut capture = WinCapturer::new(target, Some(primary.device_name));
+        let screen = crate::backend::capture::scale_screen(width, height)?;
+        let mut minimum = 100.0_f64;
+        for _ in 0..120 {
+            let start = Instant::now();
+            let frame = capture.capture_frame(screen, None, FrameEncoding::NativeRaw)?;
+            assert!(capture.active_backend == ActiveBackend::Gdi);
+            assert!(capture.dxgi.is_none());
+            let VideoFrame::Raw { data, .. } = frame.frame else {
+                anyhow::bail!("Expected native RGB frame");
+            };
+            let samples = data.chunks_exact(3).step_by(101);
+            let count = samples.len();
+            let lit = samples.filter(|rgb| rgb.iter().any(|&c| c > 16)).count();
+            minimum = minimum.min(100.0 * lit as f64 / count as f64);
+            ensure!(minimum > 1.0, "Nearly black frame on a lit desktop");
+            std::thread::sleep(Duration::from_millis(100).saturating_sub(start.elapsed()));
+        }
+        println!("120 GDI frames, minimum non-dark pixels: {minimum:.1}%");
+        Ok(())
     }
 }
 

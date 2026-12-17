@@ -7,6 +7,10 @@ description = "Linux, Windows, and Android WebRTC client for Skydive"
 license = "MIT"
 publish = false
 
+[features]
+# Pin single-monitor Windows capture to GDI, including after display changes.
+gdi-only = []
+
 [dependencies]
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
