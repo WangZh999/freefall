@@ -435,7 +435,7 @@ fn unix_now_secs() -> u64 {
         .as_secs()
 }
 
-fn redact_secrets(text: &str, secrets: &[&str]) -> String {
+pub(crate) fn redact_secrets(text: &str, secrets: &[&str]) -> String {
     let mut out = text.to_owned();
     for secret in secrets {
         let token = secret.trim();

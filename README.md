@@ -413,6 +413,18 @@ In the Windows control bar, open **Settings → General → Screen provider** an
 
 Bailian receives a screenshot for each text request and screen images at about one frame per second during speech. Enable the microphone to speak. Bailian returns text only and can click and type directly when requested. Screen annotations use Freefall's overlay. The optional Planner needs its own compatible endpoint when the screen provider is Bailian.
 
+The Realtime adapter asks the model to call a tool in the same turn as an action request and wait for its result before reporting success. The model still decides whether to call a tool.
+
+| Task | Bailian functions |
+| --- | --- |
+| Pointer | `click`, `move`, `drag`, `scroll` |
+| Keyboard and mouse buttons | `hold`, `release`, `press`, `hotkey` |
+| Enter text in the focused app | `type_text` |
+| Draw a line or show text on the overlay | `annotate`, `text1` |
+| Session control | `wait`, `sleep`, `confirm`, `hangup` |
+
+For visual targets, Qwen uses a 0–1000 scale on each pointer axis. The adapter converts positions to screenshot pixels and leaves scroll distances unchanged. Both overlay functions use screenshot pixels. The standalone `confirm` function opens the existing Allow/Deny prompt when requested. Ordinary clicks and typing have no automatic confirmation step.
+
 Keys entered in Settings are masked in the interface and saved in the local Freefall configuration. Keep that file private.
 
 ### Advanced · parent-directed sessions (`--planner`)
@@ -482,7 +494,7 @@ An empty base URL selects the built-in Codex planner. A custom base URL sends pl
 - **Named accounts on Linux and Windows** — While disconnected, open **Settings → Account → + Add account**, enter a profile name, and choose **Create**. Sign in with the browser or a device code. The profile menu saves the account for future connections, wake starts and diagnostics. Each named profile uses only its own Freefall sign-in. Signing out keeps the profile. Removing it requires confirmation and switches back to **Default**.
   - Run `freefall --login --account Work` to create or renew a profile from the terminal. Use `--account Work` or `--account default` with `--bar`, `--probe` or a session to override the selection for one run. The override leaves the saved selection unchanged.
   - Profiles share Freefall’s private `auth.json` in `$XDG_STATE_HOME/freefall` (usually `~/.local/state/freefall`) or `%LOCALAPPDATA%\freefall`. Your existing native sign-in stays under **Default**. Adding the first named profile upgrades this file. Older versions only understand the single-account format, so avoid signing in with an older build while profiles are saved.
-- **Local session log:** Freefall records connection metadata, command types, and outcomes by default. On Windows it writes `%LOCALAPPDATA%\freefall\session.jsonl`. On Linux it writes `$XDG_STATE_HOME/freefall/session.jsonl` (usually `~/.local/state/freefall/session.jsonl`). The default log omits conversation text and tool arguments. Use `--trace PATH` for detailed event traces and keep that file private. See [docs/protocol.md](docs/protocol.md) for wire protocol and transport details.
+- **Local session log** — Freefall records connection metadata, command types, and outcomes by default. On Windows it writes `%LOCALAPPDATA%\freefall\session.jsonl`. On Linux it writes `$XDG_STATE_HOME/freefall/session.jsonl` (usually `~/.local/state/freefall/session.jsonl`). Bailian Realtime also logs completed text outputs (`provider_reply`) and tool calls (`provider_tool_call`) with their original arguments and call IDs before execution. These can include typed text and screen content. Keep the log and any detailed `--trace PATH` files private. See [docs/protocol.md](docs/protocol.md) for wire protocol and transport details.
 
 ---
 

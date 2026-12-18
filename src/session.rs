@@ -327,6 +327,7 @@ pub enum SessionEvent {
     Status { text: String, tone: Tone },
     ConfirmPrompt(Option<ConfirmRequest>),
     Reply(String),
+    ModelLog(String),
     Planner(PlannerStatus),
     PlannerActivity(Box<PlannerActivity>),
     PlannerReview(ReviewChange),
@@ -524,6 +525,33 @@ pub fn stats(trace: &Trace, event: &Value) {
 pub fn log(trace: &Trace, message: &str) {
     println!("{message}");
     trace.record("ui", &json!({"message":message}));
+}
+
+fn model_log_text(opts: &Options, text: &str) -> String {
+    let screen = opts.bailian_screen().map(|c| c.api_key.0.as_str());
+    let planner = opts
+        .loaded_config
+        .planner
+        .as_ref()
+        .map(|c| c.api_key.0.as_str());
+    crate::auth::redact_secrets(
+        text,
+        &[screen.unwrap_or_default(), planner.unwrap_or_default()],
+    )
+}
+
+fn model_tool_log(opts: &Options, packet: &Value) -> Value {
+    let tool = model_log_text(opts, packet["tool"].as_str().unwrap_or("unknown"));
+    let call_id = model_log_text(opts, packet["call_id"].as_str().unwrap_or_default());
+    let raw = &packet["arguments"];
+    let raw = model_log_text(
+        opts,
+        &raw.as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| raw.to_string()),
+    );
+    let arguments = serde_json::from_str::<Value>(&raw).unwrap_or(Value::String(raw));
+    json!({"tool":tool,"call_id":call_id,"arguments":arguments})
 }
 
 fn marker_text(value: &str) -> String {
@@ -735,14 +763,31 @@ impl Session<'_> {
                 "fatal" => bail!("{}", packet["message"].as_str().unwrap_or("Media error")),
                 "provider_reply" if self.opts.bailian_screen().is_some() => {
                     if let Some(text) = packet["text"].as_str() {
-                        self.touch();
+                        let reply = model_log_text(self.opts, text);
                         self.trace.record(
                             "provider_reply",
-                            &json!({"text":text,"chars":text.chars().count()}),
+                            &json!({"text":reply,"chars":text.chars().count()}),
                         );
-                        println!("[BAILIAN TEXT] {}", marker_text(text));
-                        self.notify(SessionEvent::Reply(text.to_owned()));
+                        if text.trim().is_empty() {
+                            self.notify(SessionEvent::ModelLog(format!(
+                                "[Bailian Text] {reply:?}"
+                            )));
+                        } else {
+                            self.touch();
+                            println!("[BAILIAN TEXT] {}", marker_text(&reply));
+                            self.notify(SessionEvent::Reply(reply));
+                        }
                     }
+                }
+                "provider_tool_call" if self.opts.bailian_screen().is_some() => {
+                    let call = model_tool_log(self.opts, &packet);
+                    self.trace.record("provider_tool_call", &call);
+                    self.notify(SessionEvent::ModelLog(format!(
+                        "[Bailian Tool] {} {} ({})",
+                        call["tool"].as_str().unwrap_or_default(),
+                        call["arguments"],
+                        call["call_id"].as_str().unwrap_or_default()
+                    )));
                 }
                 "provider_diagnostic" if self.opts.bailian_screen().is_some() => {
                     self.trace.record("provider_diagnostic", &packet);
@@ -1626,6 +1671,28 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    #[test]
+    fn bailian_logs_original_arguments_and_masks_configured_keys() {
+        let mut opts = Options::parse_from(["freefall"]);
+        let screen = opts.loaded_config.screen_provider.get_or_insert_default();
+        screen.bailian = true;
+        screen.api_key.0 = "mock-screen-key".into();
+        opts.loaded_config.planner.get_or_insert_default().api_key.0 = "mock-planner-key".into();
+        let mut packet = json!({"tool":"type_text","call_id":"c1",
+            "arguments":json!({"text":"中文 mock-screen-key mock-planner-key"}).to_string()});
+        let call = model_tool_log(&opts, &packet);
+        assert_eq!(call["arguments"]["text"], "中文 <redacted> <redacted>");
+        assert!(
+            packet["arguments"]
+                .as_str()
+                .unwrap()
+                .contains("mock-screen-key")
+        );
+        packet["arguments"] = json!("{broken");
+        assert_eq!(model_tool_log(&opts, &packet)["arguments"], "{broken");
+        assert_eq!(model_log_text(&opts, " "), " ");
+    }
 
     async fn receive(peer: &Peer, event: Value) -> Result<()> {
         peer.incoming

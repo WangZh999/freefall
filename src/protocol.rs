@@ -1141,9 +1141,18 @@ impl Trace {
     }
 }
 
-/// The default log keeps the command lifecycle without recording conversation text,
-/// confirmation details, or tool arguments such as text an agent wanted to type.
+/// Keep the command lifecycle and the selected Bailian model outputs. Avoid
+/// copying user inputs, full transport packets or session settings to disk.
 fn trace_metadata(direction: &str, event: &Value) -> Value {
+    match direction {
+        "provider_reply" => return json!({"chars":event["chars"],"text":event["text"]}),
+        "provider_tool_call" => {
+            return json!({
+                "tool":event["tool"], "arguments":event["arguments"], "call_id":event["call_id"]
+            });
+        }
+        _ => {}
+    }
     fn token(value: &Value) -> Option<&str> {
         value.as_str().filter(|s| {
             !s.is_empty()
@@ -1186,9 +1195,6 @@ fn trace_metadata(direction: &str, event: &Value) -> Value {
             })
             .collect();
         result.insert("results".into(), json!(statuses));
-    }
-    if direction == "provider_reply" {
-        result.insert("chars".into(), event["chars"].clone());
     }
     if direction == "failure" {
         // Command errors can include text from the user. Only log known categories.
@@ -1244,8 +1250,12 @@ fn default_trace_keeps_actions_without_user_text() {
         trace_metadata("in", &input),
         json!({"type":"computer.commands","commands":["computer.text"]})
     );
-    let reply = json!({"text":"private","chars":7});
-    assert_eq!(trace_metadata("provider_reply", &reply), json!({"chars":7}));
+    let reply = json!({"text":"完成","chars":2});
+    assert_eq!(trace_metadata("provider_reply", &reply), reply);
+    let call = json!({"tool":"click","arguments":{"x":123,"y":456},"call_id":"c1"});
+    let mut packet = call.clone();
+    packet["settings"] = json!("private");
+    assert_eq!(trace_metadata("provider_tool_call", &packet), call);
     assert_eq!(
         trace_metadata(
             "failure",

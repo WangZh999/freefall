@@ -2114,6 +2114,7 @@ impl BarState {
                     }
                 }
             }
+            SessionEvent::ModelLog(line) => self.push_log(LogKind::Status, line),
             SessionEvent::Log(line) => {
                 let kind = if line.contains("error") || line.contains("failed") {
                     self.status_line = line.clone();
